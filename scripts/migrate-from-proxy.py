@@ -777,6 +777,8 @@ def migrate() -> int:
             # Opening Control starts the migrated anchor only on demand.
             start_command = shlex.join([sys.executable, str(PROJECT_LAUNCHER),
                                         "--project", str(project), "start"])
+            gui_path = os.pathsep.join([str(Path(node).parent), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"])
+            start_command = "export PATH=" + shlex.quote(gui_path) + "; " + start_command
             script = "do shell script " + json.dumps(start_command) + "\n" + 'open location "http://127.0.0.1:3113/settings"'
             OLD_APP.parent.mkdir(parents=True, exist_ok=True)
             shortcut = run("osacompile", "-o", OLD_APP, "-e", script,

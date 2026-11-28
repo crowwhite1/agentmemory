@@ -22,6 +22,48 @@ REGISTRY = CONTROL / "registry.json"
 DATA = CONTROL / "data"
 LOCK = CONTROL / "llm.lock"
 
+def runtime_search_path(inherited=None):
+    """Finder/AppleScript and Desktop do not inherit interactive shell PATH."""
+    inherited = os.environ.get("PATH", "") if inherited is None else inherited
+    candidates = []
+    try:
+        pinned = Path((CONTROL / "node-path").read_text().strip())
+        if pinned.is_absolute() and pinned.is_file() and os.access(pinned, os.X_OK):
+            candidates.append(str(pinned.parent))
+    except OSError:
+        pass
+    candidates.extend(inherited.split(os.pathsep))
+    candidates.extend([str(HOME / ".local" / "bin"), "/opt/homebrew/bin",
+                       "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"])
+    return os.pathsep.join(dict.fromkeys(p for p in candidates if p and Path(p).is_absolute()))
+
+
+def remember_node():
+    # Explicitly select the Node available in the user's terminal. This also
+    # supports version managers whose paths cannot be inferred from Finder.
+    node = shutil.which("node") or shutil.which("node", path=runtime_search_path())
+    if not node:
+        raise RuntimeError("Node.js not found in PATH. Run remember-node from a terminal where node -v works.")
+    node = str(Path(node).absolute())
+    CONTROL.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile("w", dir=CONTROL, delete=False) as handle:
+        try:
+            handle.write(node + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+            os.replace(handle.name, CONTROL / "node-path")
+        finally:
+            if os.path.exists(handle.name):
+                os.unlink(handle.name)
+    print("Node.js configured for graphical launch: " + node)
+
+
+def require_node():
+    node = shutil.which("node")
+    if not node:
+        raise RuntimeError("Node.js executable not found. From a terminal where node -v works, run ~/.local/bin/agentmemory-projects remember-node.")
+    return node
+
 
 def project_root(cwd):
     result = subprocess.run(["git", "-C", str(cwd), "rev-parse", "--show-toplevel"],
@@ -166,9 +208,9 @@ def environment(entry):
 
 
 def cli(entry, command):
-    node = shutil.which("node")
-    if not node or not (ROOT / "dist" / "cli.mjs").is_file():
-        raise RuntimeError("Build this checkout with npm install --legacy-peer-deps && npm run build first.")
+    node = require_node()
+    if not (ROOT / "dist" / "cli.mjs").is_file():
+        raise RuntimeError(f"Missing built CLI: {ROOT / 'dist' / 'cli.mjs'}. Run npm install --legacy-peer-deps && npm run build in {ROOT}.")
     env = environment(entry)
     # --data-dir is a base, not the final path, for nonzero --instance.
     subprocess.run([node, str(ROOT / "dist" / "cli.mjs"), command,
@@ -206,9 +248,10 @@ def codex_command(entry, args, root):
         # the inherited project URL. Refuse instead of mixing memories.
         if "agentmemory-proxy" in payload.lower() or ("agentmemory" in payload.lower() and ("AGENTMEMORY_URL" in payload or ":3111" in payload or ":3112" in payload)):
             raise RuntimeError("Legacy/explicit AgentMemory hooks detected. Review and replace them with native endpoint-inheriting hooks before using this launcher.")
-    node, codex = shutil.which("node"), os.environ.get("AGENTMEMORY_REAL_CODEX") or shutil.which("codex")
-    if not node or not codex:
-        raise RuntimeError("Node.js and Codex CLI are required.")
+    require_node()
+    codex = os.environ.get("AGENTMEMORY_REAL_CODEX") or shutil.which("codex")
+    if not codex:
+        raise RuntimeError("Codex CLI not found.")
     bridge = ROOT / "plugin" / "scripts" / "plugin-bridge.mjs"
     if not bridge.is_file():
         raise RuntimeError("Build the native plugin bridge first.")
@@ -283,9 +326,7 @@ def run_hook(name):
         start(entries, entry)
     env = environment(entry)
     env["AGENTMEMORY_PROJECT_NAME"] = Path(root).name
-    node = shutil.which("node")
-    if not node:
-        raise RuntimeError("Node.js is required.")
+    node = require_node()
     result = subprocess.run([node, str(ROOT / "plugin" / "scripts" / (name + ".mjs"))],
                             input=raw, cwd=root, env=env)
     return result.returncode
@@ -295,9 +336,9 @@ def mcp_bridge(root):
     with registry() as entries:
         entry = entries.get(root) or allocate(entries, root)
         start(entries, entry)
-    node = shutil.which("node")
+    node = require_node()
     bridge = ROOT / "plugin" / "scripts" / "plugin-bridge.mjs"
-    if not node or not bridge.is_file():
+    if not bridge.is_file():
         raise RuntimeError("Build the native MCP bridge first.")
     env = environment(entry)
     env["AGENTMEMORY_PROJECT_NAME"] = Path(root).name
@@ -430,9 +471,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project")
     parser.add_argument("--existing-data-dir", help="Register a verified, offline single-project legacy directory on instance 0")
-    parser.add_argument("action", choices=["register", "start", "stop", "restart", "status", "list", "codex", "codex-auto", "mcp", "hook"])
+    parser.add_argument("action", choices=["register", "start", "stop", "restart", "status", "list", "codex", "codex-auto", "mcp", "hook", "remember-node"])
     parser.add_argument("args", nargs=argparse.REMAINDER)
     opts = parser.parse_args()
+    if opts.action == "remember-node":
+        if opts.args or opts.project or opts.existing_data_dir:
+            parser.error("remember-node does not take project arguments")
+        remember_node()
+        return
+    os.environ["PATH"] = runtime_search_path()
     if opts.existing_data_dir and opts.action != "register":
         parser.error("--existing-data-dir is only valid with register")
     if opts.action == "hook":
