@@ -29,6 +29,37 @@ class ProjectRoutingTests(unittest.TestCase):
         self.control = self.root / "control"
         self.control.mkdir()
 
+    def test_gui_path_includes_homebrew_and_standard_bins(self):
+        with patch.object(projects, "CONTROL", self.control):
+            paths = projects.runtime_search_path("/usr/bin:/bin:.:/usr/bin").split(os.pathsep)
+            self.assertIn("/opt/homebrew/bin", paths)
+            self.assertIn("/usr/local/bin", paths)
+            self.assertNotIn(".", paths)
+            self.assertEqual(paths.count("/usr/bin"), 1)
+
+    def test_remember_node_for_graphical_launch(self):
+        directory = self.root / "version manager" / "bin"
+        directory.mkdir(parents=True)
+        node = directory / "node"
+        node.write_text("#!/bin/sh\nexit 0\n")
+        node.chmod(0o700)
+        with patch.object(projects, "CONTROL", self.control), patch.dict(os.environ, {"PATH": str(directory)}):
+            projects.remember_node()
+            self.assertEqual((self.control / "node-path").read_text().strip(), str(node))
+            gui_path = projects.runtime_search_path("/usr/bin:/bin")
+            self.assertEqual(gui_path.split(os.pathsep)[0], str(directory))
+            self.assertEqual(projects.shutil.which("node", path=gui_path), str(node))
+            node.unlink()
+            self.assertNotIn(str(directory), projects.runtime_search_path("/usr/bin:/bin").split(os.pathsep))
+
+    def test_missing_node_is_distinct_from_missing_build(self):
+        with patch.object(projects.shutil, "which", return_value=None):
+            with self.assertRaisesRegex(RuntimeError, "Node.js executable not found"):
+                projects.require_node()
+        with patch.object(projects, "ROOT", self.root), patch.object(projects, "require_node", return_value="/usr/bin/node"):
+            with self.assertRaisesRegex(RuntimeError, "Missing built CLI"):
+                projects.cli({}, "start")
+
     def test_nested_paths_and_distinct_roots(self):
         self.assertEqual(projects.root_from_candidates([str(self.a), str(self.a / "nested")]), str(self.a))
         with self.assertRaises(RuntimeError):
